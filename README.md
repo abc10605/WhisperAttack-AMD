@@ -1,278 +1,98 @@
-# WhisperAttack - OpenAI Whisper for VoiceAttack
+# WhisperAttack-AMD
 
-This repository provides a single-server approach for using OpenAI Whisper locally with VoiceAttack, replacing Windows Speech Recognition with a fully offline, GPU-accelerated blazing fast and accurate AI speech recognition engine
+[nikoelt/WhisperAttack](https://github.com/nikoelt/WhisperAttack) 的 AMD GPU 版本（在 RX 9070 XT 上測試）。
+介面、VoiceAttack 外掛、`word_mappings.txt`、`fuzzy_words.txt`、socket 協定（7798 / 7799）沿用原版 v1.2.3，只把推論引擎從
+faster-whisper（CTranslate2，只支援 CUDA）換成 **whisper.cpp 的 Vulkan 後端**。
 
-This is a fork for further integration of **KneeboardWhisper** by the amazing creator [@BojoteX](https://github.com/BojoteX). A special thank you goes to [@hradec](https://github.com/hradec), whose original script used Google Voice Recognition, [@SeaTechNerd83](https://github.com/SeaTechNerd83) for helping combine the two approaches and creating a VA plugin and finally [@sleighzy](https://github.com/sleighzy) for VAICOM implementation and the lengthy list of bug fixes and enchancements that would fill this page
+## 為什麼選 Vulkan，不選 ROCm
 
-In short, SeaTechNerd83 and I combined the two scripts to run voice commands through Whisper using BojoteX's code and then pushed it into VoiceAttack using hradec's code. To speed this up, I unified the codebase into one file and made it run a server to send commands to VoiceAttack. WhisperAttack will run on any Nvidia GPU with 6GB or more of VRAM and will run along with DCS (performance tuning may be required for lower VRAM cards) although absolute minimum spec GPU has not yet been confirmed, RTX 2060 6gb and GTX 1070 8gb have been confirmed working stutter free alongside DCS in VR.
+| | Vulkan (whisper.cpp) | ROCm (PyTorch + transformers) |
+|---|---|---|
+| 需要安裝 | 只要 Adrenalin 驅動（已內建 Vulkan） | ROCm 10.x 的 PyTorch wheel（數 GB）、Windows 11 25H2、對應驅動版本 |
+| 常駐 VRAM（small.en） | 約 0.7 GB | 數 GB（PyTorch + CUDA-like runtime） |
+| 與 DCS 同時執行 | 輕量，適合 | 較重，VR 下容易搶資源 |
+| 跨廠牌 | AMD / NVIDIA / Intel 都可 | 僅 AMD |
+| 風險 | 低 | Windows 版 ROCm 仍有版本相依問題 |
 
----
+faster-whisper / CTranslate2 兩個都不支援，所以無法只換 `device=`。
 
-## Features
+## 實測（RX 9070 XT，small.en，約 5 秒語音）
 
-- **OpenAI Whisper models**:
-  - Loads the Whisper model once on GPU or CPU.
-  - Records mic audio on demand (via socket commands).
-  - Transcribes the `.wav` file using Whisper.
-  - Sends recognized text into VoiceAttack.
-  - Pushes transcribed text to clipboard - (perfect for voice to text DCS Chat...)
+| 後端 | 時間 |
+|---|---|
+| CPU（whisper.cpp） | 2.3 秒 |
+| **Vulkan（RX 9070 XT）** | **約 0.37 秒** |
 
-- **VoiceAttack Command Plugin**
-  - Sends "start", "stop", or "shutdown" commands to the server directly through VoiceAttack.
+## 安裝
 
-- **Advantages:**
-  - No repeated model loads (faster, especially with larger Whisper models).
-  - Push-to-Talk style workflow with VoiceAttack press & release.
-  - Extremely accurate voice recognition (No more VoiceAttack misunderstanding you!)
-
----
-
-## VAICOM integration
-
-Instructions for integrating with VAICOM can be located in the [VAICOM INTEGRATION](./VAICOM%20PRO/VAICOM_INTEGRATION.md) documentation.
-
----
-
-## Requirements
-
-- **VoiceAttack**
-  - [voiceattack.com](https://voiceattack.com)
-  - Plugins Enabled
-
-- **GPU (Optional, but Recommended)**
-  - Whisper runs faster on an NVIDIA GPU with CUDA.
-  - When using GPU if CUDA is not available then an error will be logged and this will fallback to CPU
-
----
-
-## Installation
-
-1. Download the latest release [WhisperAttack v1.2.2.zip file from the Google drive](https://drive.google.com/drive/folders/1Op3aNXtz8kGjsbROV74DPjq2em_34--c?usp=sharing) and unarchive anywhere on your computer, e.g. `C:\Program Files\WhisperAttack`
-1. A shortcut can be created to the `WhisperAttack.exe` application
-
----
-
-## Configuration
-
-The default configuration files are stored beside the WhisperAttack application. Custom configuration can be kept in
-files of the same name in the `C:\Users\username\AppData\Local\WhisperAttack` directory. These custom files can be created
-if they do not exist and can be used to override (or add to for word mappings) the default configuration.
-
-Keeping custom configuration at that location means it will not be overwritten when installing later versions of WhisperAttack.
-
-See below for the list of configuration files.
-
-### settings.cfg
-
-The `settings.cfg` file contains configuration for WhisperAttack.
-
-The default values should cover most cases but can be changed:
-
-- `whisper_model` - The Whisper model to use, `small.en` by default. See the table at the bottom of the README file for options.
-  - A smaller size can be specified for reducing the amount of VRAM used, e.g. `base.en` or `tiny.en`
-- `whisper_device` - Which device to run the Whisper transcription process on, `GPU` (default) or `CPU`
-- `theme` - To display the WhisperAttack UI in light or dark mode. Valid values: 
-  - `default` - this will use the current theme you have set for Windows
-  - `dark` - dark mode
-  - `light` - light mode
-
-### word_mappings.txt
-
-The `word_mappings.txt` file contains keys and values that can be used to replace a spoken word with another word. For example, if the transcription often outputs "Inter" when you are saying "Enter" then this can be added as a word placement.
-
-The word replacement configuration also supports specifying multiple words to be replaced with a single word, these are separated by a semicolon `;`. In the example below saying either "gulf" or "gold" would be replaced with "Golf".
-
-```
-gulf;gold=Golf
-inter=Inter
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\setup.ps1
 ```
 
-WhisperAttack needs to be restarted after making changes to this file. New word mappings can be added via the configuration screen and do not require a restart. When adding new word mappings they will be created in your custom configuration file, `C:\Users\username\AppData\Local\WhisperAttack\word_mappings.txt`
+腳本會建立 `.venv`（Python 3.12 即可，不再需要 PyTorch / 3.11）、安裝套件，並下載 whisper.cpp 的 Vulkan 版到 `vulkan\`（會核對 SHA256）。
+模型第一次啟動時自動從 Hugging Face 下載到 `%LOCALAPPDATA%\WhisperAttack\models`。
 
----
+啟動：雙擊 `WhisperAttack-AMD.bat`（或 `.venv\Scripts\python.exe whisper_attack.py`）。
+視窗會顯示 `running on Vulkan (AMD Radeon RX 9070 XT ...)`；若顯示 `running on the CPU` 表示 Vulkan 沒成功，看
+`%LOCALAPPDATA%\WhisperAttack\whisper-server.log`。
 
-## Running the Whisper Server
+**注意：** 原版 `WhisperAttack.exe` 與本版共用 `%LOCALAPPDATA%\WhisperAttack`、port 7798 與單一實例鎖，請先關閉原版再啟動。
 
-Double click the `WhisperAttack.exe` file or shortcut. This will open an application window and start the server.
+## VoiceAttack 外掛
 
-The application window will display startup logging information, the raw text transcribed from the speech, and the final cleaned up command ot text that was sent to VoiceAttack or DCS. The window can be closed, and then shown again from the menu in the WhisperAttack icon in the Windows system tray. WhisperAttack will continue running even when the window is closed.
+本 repo 內附外掛原始碼（`VoiceAttackPlugin\WhisperAttack`，來自上游 v1.2.3，未修改）。
+Server 與外掛的連線是 **7798**（外掛 → server：start / stop / shutdown）與 **7799**（server → 外掛：辨識文字）。
+舊版外掛（v1.2.2 以前）寫死使用 65432 / 65433，和本版對不上，**必須更新外掛**。
 
-WhisperAttack will have completed loading once the "Server started and listening" message is displayed.
-
-```
-Loading Whisper model (small.en), device=GPU ...
-Server started and listening on 127.0.0.1:65432...
-```
-
-![whisperattack_voiceattack](./screenshots/WhisperAttack%20UI%20and%20VoiceAttack.png)
-
-A WhisperAttack icon will be placed in your Windows system tray. Right-clicking this will give options to show the WhisperAttack window, or to exit the application.
-
-![whisperattack_systemtrayicon](./screenshots/WhisperAttack%20system%20tray.png)
-
-Closing VoiceAttack will also stop and close WhisperAttack.
-
-**NOTE:** There may be a slow startup time for the Whisper Model to download. This process only needs to take place once (unless you change the Whisper Model to be used)
-
-The Whisper server will output logs to the `C:\Users\username\AppData\Local\WhisperAttack\WhisperAttack.log` file.
-
----
-
-## Configuring VoiceAttack
-
-Pre-configured Voice Attack Profile is added to the release for your convenience. It is recommended to read through the steps below to understand how whisper injections actually work!
-
-### 1. Disable all speech recognition within VoiceAttack
-
-<img width="825" alt="Disable_speech_recognition" src="https://github.com/user-attachments/assets/1bf08530-4a05-4b19-92a5-560879b50936" />
-
-<img width="840" alt="VoiceAttack_startup" src="https://github.com/user-attachments/assets/fc0bfd3c-d0aa-4501-95ce-a31fa9c78790" />
-
-### 2. Enable Plugin support in VoiceAttack
-
-Go to **Options → General → Enable Plugin Support**.
-
-![EnablePluginsVA](https://github.com/user-attachments/assets/8bb6faf2-4aa4-416b-99cd-6b9b2a6c0097)
-
-### 3. Place Plugin in VoiceAttack Apps folder
-
-After extracting the .zip file, Locate the `WhisperAttackServerCommand` folder and copy the entire folder
-
-![image](https://github.com/user-attachments/assets/dcd75f43-b957-4551-86bf-650468586834)
-
-Locate the VoiceAttack Apps Folder
-
-![image](https://github.com/user-attachments/assets/413de21d-e7a8-4086-ad9f-c97354716ab3)
-
-Paste the entire `WhisperAttackServerCommand` folder into the Apps folder
-
-![image](https://github.com/user-attachments/assets/fd856417-34b7-4f39-b3a9-bf4ea0e79871)
-
-If the plugin is enabled and active and everything is set up correctly, VoiceAttack should give these messages on startup:
-
-![image](https://github.com/user-attachments/assets/287e0a3c-7891-40a1-96bf-842f26dccd77)
-
-
-### 4. Create Recording commands
-
-In VoiceAttack, go to **Edit Profile**.
-
-#### New Command for "Start Whisper Recording":
-
-- **When this command executes:**
-  - Go to **Other → Advancced → Execute an External Plugin Function**.
-  - **Plugin**: Point it to 'WASC V0.1beta'
-  - **Plugin Context:**
-
-```
-Start Whisper Recording
+```powershell
+# 關閉 VoiceAttack 後執行；會自動備份舊的 DLL 為 WhisperAttackServerCommand.dll.bak
+powershell -ExecutionPolicy Bypass -File tools\build-plugin.ps1 -Install
 ```
 
-Assign a joystick or key press to this command (e.g., "Joystick Button 14 (pressed)").
+- 不需要 Visual Studio：腳本下載 NuGet 上的 Roslyn 編譯器，搭配 Windows 內建的 .NET Framework 4.x 編譯。
+- 預設安裝到 `...\VoiceAttack 2\Apps\WhisperAttackServerCommand`，其他位置用 `-AppsDir` 指定。
+- 外掛的 GUID 沒變，VoiceAttack 的 profile 不用改；profile 與 VAICOM 設定請參考
+  [上游說明](https://github.com/nikoelt/WhisperAttack)。
+- 需要不同 port 時，改 Apps 資料夾內的 `settings.cfg`（外掛）與 `%LOCALAPPDATA%\WhisperAttack\settings.cfg`（server）。
+- 接回 VoiceAttack 後尚未用真的 VoiceAttack 測過；已用模擬的 VoiceAttack proxy 測過 start / stop / 辨識文字回傳 / shutdown。
 
-![Whisperattackreadme](https://github.com/user-attachments/assets/ee96bc06-8fe6-45b0-9999-076eb0e0cc00)
+## 致謝
 
-#### Another Command for "Stop Whisper Recording":
+基於 [nikoelt/WhisperAttack](https://github.com/nikoelt/WhisperAttack)（MIT），其源頭為 BojoteX/KneeboardWhisper。
 
-Same steps, except the **Parameters** is:
+## 設定（settings.cfg，可複製到 `%LOCALAPPDATA%\WhisperAttack` 覆寫）
 
-```
-Stop Whisper Recording
-```
+| 項目 | 說明 |
+|---|---|
+| `whisper_model` | `tiny.en` … `small.en`（預設）、`medium.en`、`large-v3-turbo`（`turbo`）、`large-v3`；量化版如 `small.en-q5_1` |
+| `whisper_device` | `GPU`（Vulkan）或 `CPU` |
+| `whisper_gpu_device` | 有多張 Vulkan 裝置（例如 iGPU）時選哪一張，編號見 `whisper-server.log` |
+| `whisper_beam_size` | 預設 5，1 最快 |
+| `whisper_server_path` / `whisper_models_dir` | 自訂 `whisper-server.exe` 與模型資料夾 |
 
-Assign the same joystick button but check **"Shortcut is invoked only when released."**
+已移除只對 CUDA 有意義的 `whisper_compute_type`、`whisper_core_type`。
+16 GB 的 9070 XT 可以試 `large-v3-turbo`（約 1.6 GB 模型），準確度比 small.en 高，但請自行在 DCS 內確認不會卡頓。
 
-![Whisperattackreadme1](https://github.com/user-attachments/assets/9c84d4f8-00c0-4525-8cda-0c0ddda24298)
+## 程式變更
 
----
-## Adding new word mappings
+- `whisper_cpp.py`（新）：啟動 / 管理 `whisper-server.exe`、下載模型、以 HTTP 送音檔。用 Windows Job Object 讓
+  WhisperAttack 即使被強制結束，`whisper-server.exe` 也會一起被關掉，不會佔著 VRAM。
+- `whisper_server.py`：移除 torch / faster-whisper；錄音改存 16-bit PCM；啟動後暖機一次；
+  `(buzzing)`、`[BLANK_AUDIO]` 這類純音效標記視為無語音。
+- `configuration.py`、`settings.cfg`、`requirements.txt`：對應調整。
+- `tools/selftest.py`：不開介面，直接測載入與轉錄。
+- `whisper_attack.py`：關閉時加 3 秒保險，避免 VoiceAttack 的 shutdown 之後程序偶爾卡住、佔著單一實例鎖。
+- `tools/build-plugin.ps1`：編譯 / 安裝 VoiceAttack 外掛。
 
-Word mappings can be added to WhisperAttack so that when these words are found within transcribed sentences they will be replaced with the replacement word you provide. This can aid with replacing words that are consistently transcribed incorrectly into the word you actually want.
+## 與原版的差異 / 已知限制
 
-Click the Add word mapping button to open this configuration screen. Multiple aliases can be entered, separated by semicolons, for a single replacement.
-
-![whisperattack_addwordmapping](./screenshots/WhisperAttack%20add%20new%20word%20mapping.png)
-
----
-## Clipboard & DCS Kneeboard Integration - Optional
-
-This script preserves BojoteX original vision for the code and copies the commands into clipboard for use with the Kneeboard.
-The original repo can be found here: [https://github.com/BojoteX/KneeboardWhisper](https://github.com/BojoteX/KneeboardWhisper?tab=readme-ov-file#troubleshooting)
-
-Do the following to enable DCS Kneeboard to transcribe what you say:
-Once completed, you must say "Note" followed by what you would like to transcribe to kneeboard/clipboard
-
-![assignments](https://github.com/user-attachments/assets/6528e6a7-4114-4fdb-a1bc-1ed68bd6a1f8)
-
-![kneeboardwhisper](https://github.com/user-attachments/assets/71874a7d-5c09-4b8c-b174-8693653ac82f)
-
----
-
-## Troubleshooting
-
-### Library cublas64_12.dll is not found
-
-If the below below is displayed in the logs then ensure that CUDA 12 is available, e.g. by installing the [CUDA Toolkit 12](https://developer.nvidia.com/cuda-downloads)
-
-```console
-ERROR - Failed to transcribe audio: Library cublas64_12.dll is not found or cannot be loaded
-```
-
-### ValueError: Requested int8_float16 compute type ###
-
-For some GPUs which do not support certain compute types, i.e. do not have tensor cores, the below message will be output to the logs:
-
-```
-WARNING - GPU does not have tensor cores, major=6, minor=1
-```
-
-WhisperAttack can detect this and will fallback on supported values for cuda cores.
-
-If however the below error message is displayed then the `settings.cfg` file can be updated.
-
-```console
-ValueError: Requested int8_float16 compute type, but the target device or backend do not support efficient int8_float16 computation.
-```
-
-The `settings.cfg` file can be updated to add the below entry:
-
-```console
-whisper_core_type=standard
-```
-
----
-
-## Performance (AI Model)
-
-If WhisperAttack is causing significant studders, It is likely that the current model is overloading your VRAM. If this is the case, studders can be alleviated by changing the model size (extra information on the models is available in the table below) in the `settings.cfg` file as follows:
-
-```console
-whisper_model=base.en
-```
-
-- Using smaller models will reduce VRAM and compute costs. See below for a full speed breakdown
-- First activation with a new AI model will prompt the model to be downloaded which may take an extended amount of time depending on internet speed.
-
----
-
-## Available models and languages
-
-There are six model sizes, four with English-only versions, offering speed and accuracy tradeoffs.
-Below are the names of the available models and their approximate memory requirements and inference speed relative to the large model.
-The relative speeds below are measured by transcribing English speech on a A100, and the real-world speed may vary significantly depending on many factors including the language, the speaking speed, and the available hardware.
-
-|  Size  | Parameters | English-only model | Multilingual model | Required VRAM | Relative speed |
-|:------:|:----------:|:------------------:|:------------------:|:-------------:|:--------------:|
-|  tiny  |    39 M    |     `tiny.en`      |       `tiny`       |     ~1 GB     |      ~10x      |
-|  base  |    74 M    |     `base.en`      |       `base`       |     ~1 GB     |      ~7x       |
-| small  |   244 M    |     `small.en`     |      `small`       |     ~2 GB     |      ~4x       |
-| medium |   769 M    |    `medium.en`     |      `medium`      |     ~5 GB     |      ~2x       |
-| large  |   1550 M   |        N/A         |      `large`       |    ~10 GB     |       1x       |
-| turbo  |   809 M    |        N/A         |      `turbo`       |     ~6 GB     |      ~8x       |
-
-The `.en` models for English-only applications tend to perform better, especially for the `tiny.en` and `base.en` models. We observed that the difference becomes less significant for the `small.en` and `medium.en` models.
-Additionally, the `turbo` model is an optimized version of `large-v3` that offers faster transcription speed with a minimal degradation in accuracy.
-
-Whisper's performance varies widely depending on the language. The figure below shows a performance breakdown of `large-v3` and `large-v2` models by language, using WERs (word error rates) or CER (character error rates, shown in *Italic*) evaluated on the Common Voice 15 and Fleurs datasets. Additional WER/CER metrics corresponding to the other models and datasets can be found in Appendix D.1, D.2, and D.4 of [the paper](https://arxiv.org/abs/2212.04356), as well as the BLEU (Bilingual Evaluation Understudy) scores for translation in Appendix D.3.
-
-Enjoy your local (offline) speech recognition with OpenAI Whisper + VoiceAttack! If you run into issues, open an issue or check the logs for clues.
+- whisper.cpp 沒有 faster-whisper 的 `suppress_tokens`；改用 `-sns`（抑制非語音 token）。
+- whisper.cpp 的 initial prompt 上限約 224 個 token，原版 DCS prompt 較長時會取尾端部分。
+- 偶爾遇到靜音 / 雜訊錄音，轉錄會多花到約 2 秒（溫度回退重試的可能性最大，尚未證實）；一般語音穩定。
+  靜音時 whisper 仍可能幻聽出 `Thank you`，原版也有此行為。
+- `whisper-server.exe` 是第三方 CI 編譯（[fahrim/whisper-vulkan-win](https://github.com/fahrim/whisper-vulkan-win)，未修改的 whisper.cpp v1.9.5）。
+  SHA256 檢查只確認下載完整，不等於信任來源。想自己編譯：安裝 Visual Studio Build Tools、CMake、Vulkan SDK，
+  `cmake -B build -DGGML_VULKAN=1 && cmake --build build -j --config Release --target whisper-server`，
+  再把 `whisper-server.exe` 和同目錄 DLL 放進 `vulkan\`。
+- 未做 PyInstaller 打包測試，目前以 Python 原始碼方式執行。
+- 未實際在 DCS 遊戲中測試對幀數的影響。

@@ -17,6 +17,7 @@ from text2digits import text2digits
 from wcwidth import wcswidth
 from configuration import WhisperAttackConfiguration
 from writer import WhisperAttackWriter
+from whisper_cpp import WhisperCppEngine, EngineError, ensure_model
 from theme import TAG_BLUE, TAG_GREEN, TAG_GREY, TAG_ORANGE, TAG_RED
 
 # Library to convert textual numbers to their numerical values
@@ -26,6 +27,24 @@ t2d = text2digits.Text2Digits()
 TEMP_DIR = tempfile.gettempdir()
 AUDIO_FILE = os.path.join(TEMP_DIR, "whisper_temp_recording.wav")
 SAMPLE_RATE = 16000
+
+INITIAL_PROMPT = (
+    "This is aviation-related speech for DCS Digital Combat Simulator, "
+    "Expect references to airports in Caucasus Georgia and Russia. Expect callsigns like Enfield, Springfield, Uzi, Colt, Dodge, "
+    "Ford, Chevy, Pontiac, Army Air, Apache, Crow, Sioux, Gatling, Gunslinger, "
+    "Hammerhead, Bootleg, Palehorse, Carnivor, Saber, Hawg, Boar, Pig, Tusk, Viper, "
+    "Venom, Lobo, Cowboy, Python, Rattler, Panther, Wolf, Weasel, Wild, Ninja, Jedi, "
+    "Hornet, Squid, Ragin, Roman, Sting, Jury, Joker, Ram, Hawk, Devil, Check, Snake, "
+    "Dude, Thud, Gunny, Trek, Sniper, Sled, Best, Jazz, Rage, Tahoe, Bone, Dark, Vader, "
+    "Buff, Dump, Kenworth, Heavy, Trash, Cargo, Ascot, Overlord, Magic, Wizard, Focus, "
+    "Darkstar, Texaco, Arco, Shell, Axeman, Darknight, Warrior, Pointer, Eyeball, "
+    "Moonbeam, Whiplash, Finger, Pinpoint, Ferret, Shaba, Playboy, Hammer, Jaguar, "
+    "Deathstar, Anvil, Firefly, Mantis, Badger. Also expect usage of the phonetic "
+    "alphabet Alpha, Bravo, Charlie, X-ray."
+)
+
+# Text such as "(buzzing)", "[BLANK_AUDIO]" or "*click*" is whisper describing a sound, not speech.
+NON_SPEECH_PATTERN = re.compile(r"^\s*(?:[\[\(\*].*[\]\)\*]\s*)+$")
 
 ###############################################################################
 # PHONETIC ALPHABET
@@ -185,7 +204,7 @@ class WhisperServer:
         self.writer = writer
         self.exit_event = exit_event
         self.shutdown = shutdown
-        self.model = None
+        self.engine = None
         self.recording = False
         self.audio_file = AUDIO_FILE
         self.wave_file = None
@@ -201,40 +220,47 @@ class WhisperServer:
         Loads the Whisper model.
         """
         whisper_model = config.get_whisper_model()
-        whisper_device = config.get_whisper_device()
-        whisper_compute_type = config.get_whisper_compute_type()
-        whisper_core_type = config.get_whisper_core_type()
-        self.writer.write(f"Loading Whisper model ({whisper_model}), device={whisper_device} ...")
-        import torch
-        from faster_whisper import WhisperModel
+        use_gpu = config.get_whisper_device().upper() == "GPU"
+        self.writer.write(f"Loading Whisper model ({whisper_model}), device={'GPU' if use_gpu else 'CPU'} ...")
 
-        if whisper_device.upper() == "GPU":
-            if torch.cuda.is_available():
-                compute_type = whisper_compute_type
-                if whisper_core_type.lower() == "standard":
-                    compute_type = "int8"
-                    logging.info("whisper_core_type is 'standard' so using compute_type '%s'", compute_type)
-                device = torch.device("cuda")
-                capability = torch.cuda.get_device_capability(device)
-                major, minor = capability
-                logging.info("GPU has cuda capability major=%s minor=%s", major, minor)
-                # Tensor Cores are available on devices with compute capability 7.0 or higher
-                if whisper_core_type.lower() == "tensor" and major < 7:
-                    compute_type = "int8"
-                    logging.warning("GPU does not have tensor cores, major=%s, minor=%s so using compute_type '%s'", major, minor, compute_type)
-                logging.info("Loading Whisper model (%s), device=%s, core_type=%s, compute_type=%s ...", whisper_model, whisper_device, whisper_core_type, compute_type)
-                self.model = WhisperModel(whisper_model, device="cuda", compute_type=compute_type)
-                logging.info('Successfully loaded Whisper model')
-                self.writer.write('Successfully loaded Whisper model', TAG_GREEN)
-                return None
+        model_path = ensure_model(whisper_model, config.get_whisper_models_dir(),
+                                  lambda message: self.writer.write(message, TAG_GREY))
+        self.engine = WhisperCppEngine(
+            server_exe=config.get_whisper_server_path(),
+            model_path=model_path,
+            use_gpu=use_gpu,
+            gpu_device=config.get_whisper_gpu_device(),
+            beam_size=config.get_whisper_beam_size(),
+            threads=config.get_whisper_threads(),
+            log_file=os.path.join(config.app_data_location, "whisper-server.log"),
+        )
+        backend = self.engine.start()
+        logging.info("Loaded Whisper model (%s), backend: %s", whisper_model, backend)
+        if use_gpu and not backend.startswith("Vulkan"):
+            logging.error("No Vulkan GPU could be used so whisper.cpp is running on the CPU")
+            self.writer.write("No Vulkan GPU could be used, running on the CPU. See whisper-server.log", TAG_RED)
+        else:
+            self.writer.write(f"Successfully loaded Whisper model, running on {backend}", TAG_GREEN)
 
-            logging.error("cuda not available so using CPU")
-            self.writer.write("cuda not available so using CPU", TAG_RED)
-
-        compute_type = "int8"
-        logging.info("Loading Whisper model (%s), device=%s, compute_type=%s ...", whisper_model, "cpu", compute_type)
-        self.model = WhisperModel(whisper_model, device="cpu", compute_type=compute_type)
+        # The first request compiles the GPU shaders (about a second), do it now rather than on the first command
+        self.warm_up()
         return None
+
+    def warm_up(self) -> None:
+        """
+        Transcribes one second of silence so that the first real command is not slower.
+        """
+        warm_up_file = os.path.join(TEMP_DIR, "whisper_warm_up.wav")
+        try:
+            sf.write(warm_up_file, [0.0] * SAMPLE_RATE, SAMPLE_RATE, subtype='PCM_16')
+            start_time = datetime.now()
+            self.engine.transcribe(warm_up_file, INITIAL_PROMPT)
+            logging.info("Warm up took %.3f seconds.", (datetime.now() - start_time).total_seconds())
+        except Exception as e:
+            logging.warning("Warm up failed: %s", e)
+        finally:
+            if os.path.exists(warm_up_file):
+                os.remove(warm_up_file)
 
     def start_recording(self) -> None:
         """
@@ -251,7 +277,7 @@ class WhisperServer:
             mode='w',
             samplerate=SAMPLE_RATE,
             channels=1,
-            subtype='FLOAT'
+            subtype='PCM_16'
         )
         def audio_callback(indata, _frames, _time_info, status):
             if status:
@@ -312,30 +338,7 @@ class WhisperServer:
         try:
             logging.info("Transcribing audio...")
             start_time = datetime.now()
-            segments, _ = self.model.transcribe(
-                audio_path,
-                language='en',
-                beam_size=5,
-                suppress_tokens=[0,11,13,30,986],
-                initial_prompt=(
-                    "This is aviation-related speech for DCS Digital Combat Simulator, "
-                    "Expect references to airports in Caucasus Georgia and Russia. Expect callsigns like Enfield, Springfield, Uzi, Colt, Dodge, "
-                    "Ford, Chevy, Pontiac, Army Air, Apache, Crow, Sioux, Gatling, Gunslinger, "
-                    "Hammerhead, Bootleg, Palehorse, Carnivor, Saber, Hawg, Boar, Pig, Tusk, Viper, "
-                    "Venom, Lobo, Cowboy, Python, Rattler, Panther, Wolf, Weasel, Wild, Ninja, Jedi, "
-                    "Hornet, Squid, Ragin, Roman, Sting, Jury, Joker, Ram, Hawk, Devil, Check, Snake, "
-                    "Dude, Thud, Gunny, Trek, Sniper, Sled, Best, Jazz, Rage, Tahoe, Bone, Dark, Vader, "
-                    "Buff, Dump, Kenworth, Heavy, Trash, Cargo, Ascot, Overlord, Magic, Wizard, Focus, "
-                    "Darkstar, Texaco, Arco, Shell, Axeman, Darknight, Warrior, Pointer, Eyeball, "
-                    "Moonbeam, Whiplash, Finger, Pinpoint, Ferret, Shaba, Playboy, Hammer, Jaguar, "
-                    "Deathstar, Anvil, Firefly, Mantis, Badger. Also expect usage of the phonetic "
-                    "alphabet Alpha, Bravo, Charlie, X-ray."
-                )
-            )
-
-            raw_text = ""
-            for segment in segments:
-                raw_text += f"{segment.text}"
+            raw_text = self.engine.transcribe(audio_path, INITIAL_PROMPT)
 
             end_time = datetime.now()
             duration = end_time - start_time
@@ -343,7 +346,7 @@ class WhisperServer:
             logging.info("Raw transcription result: '%s'", raw_text)
             self.writer.write(f"Raw transcribed text: '{raw_text}'", TAG_BLUE)
             # Ignore blank audio as nothing has been recorded
-            if raw_text.strip() == "[BLANK_AUDIO]" or raw_text.strip() == "":
+            if raw_text.strip() == "" or NON_SPEECH_PATTERN.match(raw_text):
                 return None
             cleaned_text = custom_cleanup_text(raw_text, self.config.get_word_mappings())
             fuzzy_corrected_text = correct_dcs_and_phonetics_separately(
@@ -446,6 +449,8 @@ class WhisperServer:
                     continue
         if self.recording:
             self.stop_and_transcribe()
+        if self.engine:
+            self.engine.stop()
 
         logging.info("Server has shut down cleanly.")
         self.writer.write("Server has shut down cleanly.")

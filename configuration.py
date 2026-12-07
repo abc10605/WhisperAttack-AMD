@@ -13,13 +13,15 @@ class ConfigurationWarning(Exception):
     """
 
 class WhisperAttackConfiguration:
-    """
+    r"""
     A class to read and write the WhisperAttack configuration.
     Default configuration is loaded from the application directory,
     custom configuration is loaded from the AppData\Local\WhisperAttack
     directory and is combined with the default configuration.
     """
     def __init__(self, app_location: str, app_data_location: str):
+        self.app_location = app_location
+        self.app_data_location = app_data_location
         default_config = self.load_configuration(app_location)
         custom_config = self.load_configuration(app_data_location, False)
         self.config = default_config | custom_config
@@ -164,23 +166,50 @@ class WhisperAttackConfiguration:
         GPU or CPU, defaults to GPU
         """
         return self.config.get("whisper_device", "GPU")
-    
-    def get_whisper_compute_type(self) -> str:
-        """
-        Returns the compute type to be used when loading the Whisper model
-        auto, default, or specific value, e.g. int8_float16, defaults to "default"
-        which for Whisper models is float16
-        https://opennmt.net/CTranslate2/quantization.html#quantize-on-model-loading
-        """
-        return self.config.get("whisper_compute_type", "default")
 
-    def get_whisper_core_type(self) -> str:
+    def get_whisper_gpu_device(self) -> int:
         """
-        Returns type of GPU cores used for the compute type for processing
-        Tensor Cores are available on devices with compute capability 7.0 or higher
-        tensor or standard, defaults to tensor
+        Returns the index of the Vulkan GPU to use (as listed by whisper-server
+        at start up and in whisper-server.log). Default is 0.
         """
-        return self.config.get("whisper_core_type", "tensor")
+        return int(self.config.get("whisper_gpu_device", 0))
+
+    def get_whisper_beam_size(self) -> int:
+        """
+        Returns the beam size used when decoding. Default is 5.
+        """
+        return int(self.config.get("whisper_beam_size", 5))
+
+    def get_whisper_threads(self) -> int:
+        """
+        Returns the number of CPU threads for whisper.cpp, 0 uses its default.
+        """
+        return int(self.config.get("whisper_threads", 0))
+
+    def get_whisper_server_path(self) -> str:
+        """
+        Returns the path of the whisper.cpp whisper-server.exe to run.
+        Relative paths are relative to the application directory.
+        Default is vulkan\\whisper-server.exe beside the application, or
+        vulkan\\whisper-server-cpu.exe when whisper_device is CPU and that file exists.
+        """
+        path = self.config.get("whisper_server_path")
+        if not path:
+            path = os.path.join("vulkan", "whisper-server.exe")
+            cpu_path = os.path.join(self.app_location, "vulkan", "whisper-server-cpu.exe")
+            if self.get_whisper_device().upper() == "CPU" and os.path.isfile(cpu_path):
+                path = os.path.join("vulkan", "whisper-server-cpu.exe")
+        if not os.path.isabs(path):
+            path = os.path.join(self.app_location, path)
+        return path
+
+    def get_whisper_models_dir(self) -> str:
+        """
+        Returns the directory with the ggml model files, models are downloaded
+        here the first time they are used.
+        Default is the models directory in %LOCALAPPDATA%\\WhisperAttack.
+        """
+        return self.config.get("whisper_models_dir", os.path.join(self.app_data_location, "models"))
 
     def get_theme(self) -> str:
         """

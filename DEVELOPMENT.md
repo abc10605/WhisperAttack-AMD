@@ -1,3 +1,5 @@
+> **AMD fork:** this fork no longer uses PyTorch / faster-whisper, so Python 3.12 works and the CUDA notes below do not apply. Run `tools\setup.ps1` and see README.md. Building the exe with PyInstaller has not been tried with the whisper.cpp engine; `whisper-server.exe` (`vulkan\`) would have to be placed beside the exe.
+
 # Building a WhisperAttack Server Executable
 
 These instructions document how to build an application executable (exe) version of Whisper Attack. This can be run as a standard application without needing to install Python or any Python packages.
@@ -6,7 +8,7 @@ These instructions document how to build an application executable (exe) version
 
 - **Python 3.11** (must be in your PATH)
   - Install from [python.org](https://www.python.org/downloads/release/python-3119), use [this link](https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe) for the Windows (64-bit) installer.
-  - NOTE! v3.12 3.13 etc... will NOT work - PyTorch only provides official wheels for Python 3.8 → 3.11
+  - NOTE! v3.12 3.13 etc... will NOT work - PyTorch only provides official wheels for Python 3.8 ??3.11
 
 ![python](https://github.com/user-attachments/assets/1b23945c-2635-40ea-a8b1-51bbfbe2a7b4)
 

@@ -21,7 +21,7 @@ from word_mappings import WhisperAttackWordMappings
 # This event is used to stop the server socket and shutdown.
 exit_event = threading.Event()
 
-APPLICATION_VERSION = "1.2.3"
+APPLICATION_VERSION = "1.2.3-amd"
 
 # File paths for configuration, word mappings, and fuzzy words
 APPLICATION_PATH = ""
@@ -167,6 +167,11 @@ def close(_icon) -> None:
     """
     logging.info("Closing application...")
     exit_event.set()
+    # Tk is not thread safe and window.destroy() can hang when close() is called from the server
+    # thread (VoiceAttack's shutdown command). A hung process keeps the single instance lock.
+    watchdog = threading.Timer(3.0, lambda: os._exit(0))
+    watchdog.daemon = True
+    watchdog.start()
     icon.visible = False
     icon.stop()
     window.destroy()
